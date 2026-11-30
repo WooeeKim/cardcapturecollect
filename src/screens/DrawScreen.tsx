@@ -30,7 +30,7 @@ import { ToggleIcon } from '../components/drawIcons'
 import { ChipShape, ColorWheelV2, ConfirmBubble, EraserV2, HighlighterV2, PenV2, PillBack, PillFinish, PillVillage, RedoV2, SizeBubbleV2, UndoV2 } from '../components/v2'
 import { MOODS } from '../lib/moods'
 import { framePoint, toLocal } from '../lib/frame'
-import { lastPlace, locatePlace, rememberPlace } from '../lib/place'
+import { lastPlace, locatePlace, placeName, rememberPlace } from '../lib/place'
 import type { Card } from '../lib/store'
 import { tr } from '../lib/i18n'
 import { useWide } from '../lib/wide'
@@ -237,7 +237,7 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by, lab
   const nickRef = useRef<HTMLInputElement>(null)
   const [mood, setMood] = useState('')
   // starts with the last place used, then switches to the nearest station once location arrives
-  const [place, setPlace] = useState(lastPlace)
+  const [place, setPlace] = useState(() => placeName(lastPlace()))
   const [locating, setLocating] = useState(true)
   const [nickname, setNickname] = useState('')
   const [memo, setMemo] = useState('')
