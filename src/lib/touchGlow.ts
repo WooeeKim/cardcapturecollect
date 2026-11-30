@@ -4,12 +4,22 @@
 // touch events keep coming until the finger lifts.
 const opts = { capture: true, passive: true }
 
+// a screen can make the glow a given size (px) for presses that start on certain elements: the drawing canvas
+// sizes it to the eraser. null = the usual 26px glow.
+type Sizer = (target: EventTarget | null) => number | null
+let sizer: Sizer | null = null
+export function setGlowSize(fn: Sizer | null) {
+  sizer = fn
+}
+
 export function installTouchGlow() {
   const dots = new Map<string, HTMLDivElement>()
-  const down = (id: string, x: number, y: number) => {
+  const down = (id: string, x: number, y: number, target: EventTarget | null) => {
     dots.get(id)?.remove()
     const el = document.createElement('div')
     el.className = 'touch-glow'
+    const d = sizer?.(target)
+    if (d) Object.assign(el.style, { width: `${d}px`, height: `${d}px`, margin: `${-d / 2}px 0 0 ${-d / 2}px` })
     el.style.translate = `${x}px ${y}px`
     document.body.append(el)
     dots.set(id, el)
@@ -30,7 +40,7 @@ export function installTouchGlow() {
   const lift = (e: TouchEvent) => { for (const t of e.changedTouches) up(`t${t.identifier}`) }
   addEventListener('touchstart', (e) => {
     for (const t of e.changedTouches) {
-      down(`t${t.identifier}`, t.clientX, t.clientY)
+      down(`t${t.identifier}`, t.clientX, t.clientY, t.target)
       // touchend goes to the touched element even if it left the page meanwhile (e.g. swiping to the next
       // town remounts the screen on pointerup), and then never reaches window: listen on the element too
       t.target.addEventListener('touchend', lift as EventListener, opts)
@@ -42,7 +52,7 @@ export function installTouchGlow() {
   addEventListener('touchcancel', lift, opts)
 
   // PC: mouse only (touch / pen already come through the touch events above)
-  addEventListener('pointerdown', (e) => e.pointerType === 'mouse' && e.button === 0 && down('m', e.clientX, e.clientY), opts)
+  addEventListener('pointerdown', (e) => e.pointerType === 'mouse' && e.button === 0 && down('m', e.clientX, e.clientY, e.target), opts)
   addEventListener('pointermove', (e) => e.pointerType === 'mouse' && move('m', e.clientX, e.clientY), opts)
   addEventListener('pointerup', (e) => e.pointerType === 'mouse' && up('m'), opts)
   addEventListener('pointercancel', (e) => e.pointerType === 'mouse' && up('m'), opts)

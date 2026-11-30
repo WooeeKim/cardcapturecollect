@@ -45,9 +45,10 @@ const TOOLS = {
   eraser: { left: 134, top: 805, w: 40, h: 98, up: 30, bubble: 116 },
   lasso: { left: 184, top: 815, w: 28, h: 29, up: 10, bubble: 166 },
 } as const
-// labs account (lasso + object eraser, Figma 따뜻한컬러 drawing_올가미추가): four tools in a strip (x 16–192) that
-// slides sideways, its ends fading out; tool x as laid out in the frame before any sliding
-const STRIP = { left: 16, width: 176 }
+// labs account (lasso + object eraser, Figma 따뜻한컬러 drawing_올가미추가): four tools in a strip (x 0–192) that
+// slides sideways; an end fades only while there's more to slide that way, so the slid-over strip still shows the
+// pencil at its left; tool x as laid out in the frame before any sliding
+const STRIP = { left: 0, width: 192, fade: 12, endPad: 2 }
 const LABS_TOOLS = { pen: 29, highlighter: 75, eraser: 128, lasso: 184 } as const
 // iPad sideways (Figma iPad · drawing 1024:2576 / drawing-memo 1024:2614), frame px (1194×834; toolbar `top`s are
 // still phone px inside <Bottom>, which moves them up 40). The paper is 488×700; on Memo it slides left to x 90
@@ -568,21 +569,25 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by, lab
             }
             if (!labs || wide) return kinds.map((t) => button(t, { ...TOOLS[t], ...(wide ? WIDE_TOOLS[t] : {}) }.left))
             // labs phone: the four tools in a strip that slides sideways, ends fading (Figma Tool strip / Edge fade)
+            const stripContent = LABS_TOOLS.lasso - STRIP.left + TOOLS.lasso.w + STRIP.endPad
+            const fadeL = stripX > 1 ? STRIP.fade : 0
+            const fadeR = stripX < stripContent - STRIP.width - 1 ? STRIP.fade : 0
+            const stripMask = `linear-gradient(to right, transparent, #000 ${fadeL}px, #000 calc(100% - ${fadeR}px), transparent)`
             return (
               <div
                 className="absolute top-[704px] h-[170px] overflow-x-auto overflow-y-hidden [scrollbar-width:none]"
                 style={{
                   left: STRIP.left,
                   width: STRIP.width,
-                  maskImage: 'linear-gradient(to right, transparent, #000 9.3%, #000 90.7%, transparent)',
-                  WebkitMaskImage: 'linear-gradient(to right, transparent, #000 9.3%, #000 90.7%, transparent)',
+                  maskImage: stripMask,
+                  WebkitMaskImage: stripMask,
                 }}
                 onScroll={(e) => {
                   setStripX(e.currentTarget.scrollLeft)
                   if (open === 'size') setOpen(null)
                 }}
               >
-                <div className="relative h-full" style={{ width: LABS_TOOLS.lasso - STRIP.left + TOOLS.lasso.w + 20, marginTop: -704 }}>
+                <div className="relative h-full" style={{ width: stripContent, marginTop: -704 }}>
                   {kinds.map((t) => button(t, LABS_TOOLS[t] - STRIP.left))}
                 </div>
               </div>
