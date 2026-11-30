@@ -1,6 +1,7 @@
 import { APP_NAME } from '../components/Splash'
 import { tr } from './i18n'
 import { moodOf } from './moods'
+import { placeName } from './place'
 import { serialLabel, type Card } from './store'
 
 // One finished card as a PNG for saving / sharing: the same layout as CardView (components/ui.tsx, sizes in
@@ -70,7 +71,7 @@ function clamp(ctx: CanvasRenderingContext2D, lines: string[], max: number, widt
 }
 
 export async function renderCardPng(card: Card): Promise<Blob> {
-  await document.fonts?.load(`40px ${FONT}`, `${card.nickname}${card.memo}${card.place}${APP_NAME}가`).catch(() => {})
+  await document.fonts?.load(`40px ${FONT}`, `${card.nickname}${card.memo}${placeName(card.place)}${APP_NAME}가`).catch(() => {})
   const c = document.createElement('canvas')
   c.width = W
   c.height = H
@@ -135,7 +136,7 @@ export async function renderCardPng(card: Card): Promise<Blob> {
     ctx.font = `${5.5 * u}px ${FONT}`
     ctx.fillStyle = '#000'
     ctx.textAlign = 'right'
-    ctx.fillText(card.place, x0 + CARD_W - 4.2 * u, y0 + 5.5 * u, CARD_W * 0.6)
+    ctx.fillText(placeName(card.place), x0 + CARD_W - 4.2 * u, y0 + 5.5 * u, CARD_W * 0.6)
     ctx.textAlign = 'left'
   }
 

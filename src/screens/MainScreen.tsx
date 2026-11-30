@@ -28,6 +28,7 @@ import chipPanel from '../assets/proto/v2/chip-panel.svg'
 import pillFollow from '../assets/proto/v2/pill-follow.svg'
 import pillMigration from '../assets/proto/v2/pill-migration.svg'
 import { framePoint, toLocal } from '../lib/frame'
+import { placeName } from '../lib/place'
 import { sfx } from '../lib/sound'
 import groundSvg from '../assets/proto/ground/ground.svg?raw'
 import groundIpadSvg from '../assets/proto/ground/ground-ipad.svg?raw'
@@ -1081,7 +1082,7 @@ function Detail({ wide, card, onClose, onFollow, onMigrate, onOpen }: { wide: bo
             <span className="relative text-[19px] leading-[1.1]">{tr(card.mood)}</span>
           </span>
         )}
-        {card.place && <p className="absolute top-[33px] right-[20px] text-[17px] leading-[1.1]">{card.place}</p>}
+        {card.place && <p className="absolute top-[33px] right-[20px] text-[17px] leading-[1.1]">{placeName(card.place)}</p>}
         {card.nickname && <p className="absolute top-[78px] left-[20px] text-[21px] leading-[1.1]">{card.nickname}</p>}
         {card.memo && <p className="absolute top-[116px] left-[20px] line-clamp-4 w-[340px] text-[17px] leading-[1.2] break-words">{card.memo}</p>}
         <p className="absolute top-[207px] right-[20px] text-[14px] leading-[1.1] text-[#8e8e8e]">{serialLabel(card)}</p>

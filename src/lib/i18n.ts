@@ -17,7 +17,7 @@ let lang: Lang = (() => {
 const listeners = new Set<() => void>()
 
 function apply() {
-  document.documentElement.lang = lang
+  if (typeof document !== 'undefined') document.documentElement.lang = lang // (not in the node self-check)
 }
 apply()
 
@@ -30,6 +30,10 @@ export function cycleLang() {
   }
   apply()
   listeners.forEach((f) => f())
+}
+
+export function getLang() {
+  return lang
 }
 
 export function useLang() {
