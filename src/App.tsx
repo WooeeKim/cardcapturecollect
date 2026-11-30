@@ -62,6 +62,9 @@ const PREVIEW_FINAL = PREVIEW_PARAM === 'final'
 
 const READ_ONLY = 'Admin view: read-only. Nothing here is saved or sent.'
 
+// trying out the lasso + object eraser (Figma 따뜻한컬러 drawing_올가미추가 / drawing_지우개옵션추가) on one admin account first
+const LABS_EMAIL = 'audth517@gmail.com'
+
 const startRoute = (s: State): Route => (s.pending ? { name: 'tada' } : { name: 'main', townId: s.towns[0].id, enter: 'center' })
 
 async function decodeAll(srcs: string[]) {
@@ -535,6 +538,7 @@ export default function App({ onReady }: { onReady?: () => void }) {
     case 'draw':
       screen = (
         <DrawScreen
+          labs={isAdmin && !viewAsId && user?.username.trim().toLowerCase() === LABS_EMAIL}
           onExit={() => goMain(existingMain(homeId))}
           tutorial={route.tutorial}
           by={state.nickname}

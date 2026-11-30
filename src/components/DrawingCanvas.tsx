@@ -1,15 +1,22 @@
-import { useEffect, useImperativeHandle, useRef, type ReactNode, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
 import { drawEnd, drawMove, drawStart } from '../lib/sound'
 import FigureGuide from './FigureGuide'
 import { toLocal } from '../lib/frame'
 
-export type Tool = 'pen' | 'highlighter' | 'eraser'
+// lasso: draw a loop around lines to pick them, then drag to move / drag a corner dot to resize (labs account only)
+export type Tool = 'pen' | 'highlighter' | 'eraser' | 'lasso'
+// eraser kinds: pixel = rubs out what it touches (the usual), object = removes every line it touches, whole
+export type EraseMode = 'pixel' | 'object'
 
 type Point = { x: number; y: number }
 type Stroke = { tool: Tool; color: string; size: number; points: Point[] }
 // The whole card (paper) moves: scale s around its center, rotated r (rad), shifted (x, y) in host px.
 // It may grow past the screen edges.
 type View = { s: number; r: number; x: number; y: number }
+// a box on the paper, in 0–1 fractions
+type Box = { x0: number; y0: number; x1: number; y1: number }
+// a lasso / object-eraser gesture in progress; `base` = the lines before it (restored if a second finger turns it into a zoom)
+type Edit = { kind: 'lasso' | 'move' | 'scale' | 'objerase'; base: Stroke[]; start: Point; anchor?: Point; loop?: Point[]; last?: Point; changed: boolean }
 
 export type DrawingCanvasHandle = {
   undo: () => void
@@ -27,6 +34,7 @@ type Props = {
   tool: Tool
   color: string
   size: number
+  eraseMode?: EraseMode
   guide?: boolean
   onChange?: () => void
   // eyedropper: next touch reads the color under the finger instead of drawing
@@ -132,12 +140,18 @@ const MAX_PIXELS = 4_000_000
 const blank = () => document.createElement('canvas')
 
 // Card-sized drawing paper. Points are stored as 0–1 fractions so the backing resolution can change.
-export default function DrawingCanvas({ tool, color, size, guide = true, onChange, picking = false, onPick, onZoom, onLog, paperClassName = '', paper, children, ref }: Props) {
+export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', guide = true, onChange, picking = false, onPick, onZoom, onLog, paperClassName = '', paper, children, ref }: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
   const paperRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const strokes = useRef<Stroke[]>([])
-  const redoStack = useRef<Stroke[]>([])
+  // history: the whole list of lines before each change (a new line, a move, an object erase), so every kind of change undoes
+  const past = useRef<Stroke[][]>([])
+  const future = useRef<Stroke[][]>([])
+  const edit = useRef<Edit | null>(null)
+  const sel = useRef<{ idx: Set<number>; box: Box } | null>(null)
+  const [selBox, setSelBox] = useState<Box | null>(null)
+  const dirty = useRef(false) // the line layers need repainting at the next frame
   const current = useRef<Stroke | null>(null)
   const pointers = useRef(new Map<number, Point>()) // host px
   const gesture = useRef({ maxTouches: 0, startedAt: 0, moved: false })
@@ -151,8 +165,8 @@ export default function DrawingCanvas({ tool, color, size, guide = true, onChang
   const penBase = useRef<HTMLCanvasElement>(null)
   const frame = useRef(0)
   // latest props for the window listeners
-  const live = useRef({ tool, color, size, onChange, onZoom, onLog })
-  live.current = { tool, color, size, onChange, onZoom, onLog }
+  const live = useRef({ tool, color, size, eraseMode, onChange, onZoom, onLog })
+  live.current = { tool, color, size, eraseMode, onChange, onZoom, onLog }
 
   // repaint the finished-stroke layers from scratch (undo / redo / clear / new size)
   function rebuild() {
@@ -180,6 +194,10 @@ export default function DrawingCanvas({ tool, color, size, guide = true, onChang
     frame.current = 0
     const canvas = canvasRef.current
     if (!canvas || !fillBase.current || !penBase.current) return
+    if (dirty.current) {
+      dirty.current = false
+      rebuild()
+    }
     const ctx = canvas.getContext('2d')!
     const cur = current.current
     ctx.setTransform(1, 0, 0, 1, 0, 0)
@@ -188,6 +206,21 @@ export default function DrawingCanvas({ tool, color, size, guide = true, onChang
     if (cur?.tool === 'highlighter') drawStroke(ctx, cur)
     ctx.drawImage(penBase.current, 0, 0)
     if (cur && cur.tool !== 'highlighter') drawStroke(ctx, cur)
+    // the lasso loop being drawn: a thin dashed line (Figma drawing_올가미추가_사용시 Vector 625, dash 4 / 6)
+    const loop = edit.current?.kind === 'lasso' ? edit.current.loop : null
+    if (loop && loop.length > 1) {
+      const k = canvas.width / (hostRef.current?.offsetWidth || canvas.width)
+      ctx.save()
+      ctx.setLineDash([4 * k, 6 * k])
+      ctx.lineWidth = 1.5 * k
+      ctx.strokeStyle = '#000'
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.beginPath()
+      loop.forEach((p, i) => (i ? ctx.lineTo(p.x * canvas.width, p.y * canvas.height) : ctx.moveTo(p.x * canvas.width, p.y * canvas.height)))
+      ctx.stroke()
+      ctx.restore()
+    }
   }
 
   // at most one paint per screen frame, however many pointer moves arrive
@@ -279,6 +312,170 @@ export default function DrawingCanvas({ tool, color, size, guide = true, onChang
     settleResolution()
   }
 
+  // ---------- lasso (pick, move, resize) and the object eraser ----------
+  const hostSize = () => ({ w: hostRef.current?.offsetWidth || 1, h: hostRef.current?.offsetHeight || 1 })
+  // a line's width as a fraction of the paper's width (same rule as lineWidth)
+  const widthOf = (s: Stroke) => (s.size * (s.tool === 'highlighter' ? 3 : s.tool === 'pen' ? 0.5 : 1)) / 300
+  function inLoop(p: Point, loop: Point[]) {
+    let inside = false
+    for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+      const a = loop[i]
+      const b = loop[j]
+      if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside
+    }
+    return inside
+  }
+  function boxOf(idx: Set<number>, list = strokes.current): Box | null {
+    const { w, h } = hostSize()
+    let b: Box | null = null
+    for (const i of idx) {
+      const s = list[i]
+      if (!s) continue
+      const px = widthOf(s) / 2
+      const py = (px * w) / h
+      for (const p of s.points) {
+        b = b ? { x0: Math.min(b.x0, p.x - px), y0: Math.min(b.y0, p.y - py), x1: Math.max(b.x1, p.x + px), y1: Math.max(b.y1, p.y + py) } : { x0: p.x - px, y0: p.y - py, x1: p.x + px, y1: p.y + py }
+      }
+    }
+    return b
+  }
+  function select(next: { idx: Set<number>; box: Box } | null) {
+    sel.current = next
+    setSelBox(next ? { ...next.box } : null)
+  }
+  // which corner dot is under the finger (Figma: top right and bottom left), within a finger's reach on screen
+  function handleAt(f: Point, b: Box): 'tr' | 'bl' | null {
+    const { w, h } = hostSize()
+    const reach = 22 / view.current.s
+    const near = (x: number, y: number) => Math.hypot((f.x - x) * w, (f.y - y) * h) < reach
+    return near(b.x1, b.y0) ? 'tr' : near(b.x0, b.y1) ? 'bl' : null
+  }
+  const inBox = (f: Point, b: Box) => f.x >= b.x0 && f.x <= b.x1 && f.y >= b.y0 && f.y <= b.y1
+  const moved = (list: Stroke[], idx: Set<number>, fn: (p: Point) => Point) => list.map((s, i) => (idx.has(i) ? { ...s, points: s.points.map(fn) } : s))
+  function repaint() {
+    dirty.current = true
+    redraw()
+  }
+  // object eraser: every line (not eraser marks) passing within reach of the eraser's path from a to b goes, whole
+  function eraseAlong(a: Point, b: Point) {
+    const { w, h } = hostSize()
+    const er = (live.current.size * w) / 300 / 2
+    const steps = Math.max(1, Math.ceil(Math.hypot((b.x - a.x) * w, (b.y - a.y) * h) / 4))
+    const samples = Array.from({ length: steps + 1 }, (_, i) => ({ x: (a.x + ((b.x - a.x) * i) / steps) * w, y: (a.y + ((b.y - a.y) * i) / steps) * h }))
+    const segDist = (q: { x: number; y: number }, p0: Point, p1: Point) => {
+      const ax = p0.x * w, ay = p0.y * h, bx = p1.x * w, by = p1.y * h
+      const dx = bx - ax, dy = by - ay
+      const t = dx || dy ? Math.max(0, Math.min(1, ((q.x - ax) * dx + (q.y - ay) * dy) / (dx * dx + dy * dy))) : 0
+      return Math.hypot(q.x - (ax + dx * t), q.y - (ay + dy * t))
+    }
+    const keep = strokes.current.filter((s) => {
+      if (s.tool === 'eraser') return true
+      const reach = er + (widthOf(s) * w) / 2
+      const pts = s.points.length === 1 ? [s.points[0], s.points[0]] : s.points
+      for (const q of samples) for (let i = 1; i < pts.length; i++) if (segDist(q, pts[i - 1], pts[i]) <= reach) return false
+      return true
+    })
+    if (keep.length !== strokes.current.length) {
+      strokes.current = keep
+      if (edit.current) edit.current.changed = true
+      repaint()
+    }
+  }
+  function startEdit(f: Point): boolean {
+    const { tool, eraseMode: mode } = live.current
+    if (tool === 'eraser' && mode === 'object') {
+      edit.current = { kind: 'objerase', base: strokes.current.slice(), start: f, last: f, changed: false }
+      drawStart('eraser')
+      eraseAlong(f, f)
+      return true
+    }
+    if (tool !== 'lasso') return false
+    const s = sel.current
+    if (s) {
+      const corner = handleAt(f, s.box)
+      if (corner) {
+        // resize around the opposite corner
+        const anchor = corner === 'tr' ? { x: s.box.x0, y: s.box.y1 } : { x: s.box.x1, y: s.box.y0 }
+        edit.current = { kind: 'scale', base: strokes.current.slice(), start: f, anchor, changed: false }
+        return true
+      }
+      if (inBox(f, s.box)) {
+        edit.current = { kind: 'move', base: strokes.current.slice(), start: f, changed: false }
+        return true
+      }
+    }
+    select(null)
+    edit.current = { kind: 'lasso', base: [], start: f, loop: [f], changed: false }
+    return true
+  }
+  function moveEdit(f: Point) {
+    const e = edit.current!
+    const s = sel.current
+    if (e.kind === 'lasso') {
+      e.loop!.push(f)
+      redraw()
+    } else if (e.kind === 'objerase') {
+      eraseAlong(e.last!, f)
+      e.last = f
+    } else if (s && e.kind === 'move') {
+      const dx = f.x - e.start.x
+      const dy = f.y - e.start.y
+      strokes.current = moved(e.base, s.idx, (p) => ({ x: p.x + dx, y: p.y + dy }))
+      e.changed = dx !== 0 || dy !== 0
+      setSelBox(boxOf(s.idx))
+      repaint()
+    } else if (s && e.kind === 'scale') {
+      const { w, h } = hostSize()
+      const a = e.anchor!
+      const d0 = Math.hypot((e.start.x - a.x) * w, (e.start.y - a.y) * h)
+      const k = Math.max(0.1, Math.min(10, Math.hypot((f.x - a.x) * w, (f.y - a.y) * h) / (d0 || 1)))
+      strokes.current = moved(e.base, s.idx, (p) => ({ x: a.x + (p.x - a.x) * k, y: a.y + (p.y - a.y) * k }))
+      e.changed = k !== 1
+      setSelBox(boxOf(s.idx))
+      repaint()
+    }
+  }
+  function endEdit() {
+    const e = edit.current
+    edit.current = null
+    if (!e) return
+    if (e.kind === 'lasso') {
+      const loop = e.loop!
+      const idx = new Set<number>()
+      if (loop.length > 2) strokes.current.forEach((s, i) => s.tool !== 'eraser' && s.points.some((p) => inLoop(p, loop)) && idx.add(i))
+      const box = idx.size ? boxOf(idx) : null
+      select(box ? { idx, box } : null)
+      if (idx.size) live.current.onLog?.('lasso', { lines: idx.size })
+      redraw()
+      return
+    }
+    if (e.kind === 'objerase') drawEnd()
+    if (!e.changed) return
+    past.current.push(e.base)
+    future.current = []
+    if (sel.current) sel.current = { idx: sel.current.idx, box: boxOf(sel.current.idx) ?? sel.current.box }
+    live.current.onLog?.(e.kind === 'objerase' ? 'object_erase' : e.kind === 'move' ? 'lasso_move' : 'lasso_scale', { n: strokes.current.length })
+    live.current.onChange?.()
+  }
+  // a second finger joined: whatever the lasso / eraser did in this gesture is put back
+  function cancelEdit() {
+    const e = edit.current
+    edit.current = null
+    if (!e) return
+    if (e.kind === 'objerase') drawEnd()
+    if (e.kind !== 'lasso' && e.changed) {
+      strokes.current = e.base
+      if (sel.current) setSelBox(boxOf(sel.current.idx))
+      repaint()
+    }
+    redraw()
+  }
+  // leaving the lasso: drop the selection
+  useEffect(() => {
+    if (tool !== 'lasso' && sel.current) select(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tool])
+
   // drawing sound: speed of the finger on the paper (lib/sound.ts loops pen / marker scratching)
   const lastAt = useRef<{ p: Point; t: number } | null>(null)
   useEffect(() => drawEnd, []) // leaving mid-stroke: no scratching left running
@@ -287,12 +484,19 @@ export default function DrawingCanvas({ tool, color, size, guide = true, onChang
     if (pointers.current.size === 1) {
       gesture.current = { maxTouches: 1, startedAt: t, moved: false }
       const { tool, color, size } = live.current
+      if (startEdit(toFraction(p))) {
+        current.current = null
+        redraw()
+        return
+      }
+      if (tool === 'lasso') return
       current.current = { tool, color, size, points: [toFraction(p)] }
       drawStart(tool)
       lastAt.current = { p, t }
     } else {
       // another finger: drop the stroke in progress, it's a gesture
       gesture.current.maxTouches = Math.max(gesture.current.maxTouches, pointers.current.size)
+      cancelEdit()
       current.current = null
       drawEnd()
       pinch.current = pointers.current.size === 2 ? { ...pinchState(), view: view.current } : null
@@ -322,6 +526,7 @@ export default function DrawingCanvas({ tool, color, size, guide = true, onChang
         if (gesture.current.moved) moveTo(start.view, (start.view.s * dist) / start.dist, start.view.r + turn, start.mid, mid)
         return
       }
+      if (edit.current && pointers.current.size === 1) return moveEdit(toFraction(hostPoint(e)))
       if (!current.current || pointers.current.size > 1) return
       const hp = hostPoint(e)
       current.current.points.push(toFraction(hp))
@@ -340,6 +545,7 @@ export default function DrawingCanvas({ tool, color, size, guide = true, onChang
       drawEnd()
       if (e.type === 'pointercancel') {
         current.current = null
+        cancelEdit()
         redraw()
       }
       if (pointers.current.size > 0) return
@@ -350,6 +556,7 @@ export default function DrawingCanvas({ tool, color, size, guide = true, onChang
         snap()
         return
       }
+      if (edit.current) return endEdit()
       if (!current.current) return
       const c = canvasRef.current!
       const pts = current.current.points
@@ -357,9 +564,10 @@ export default function DrawingCanvas({ tool, color, size, guide = true, onChang
       for (let i = 1; i < pts.length; i++) len += Math.hypot((pts[i].x - pts[i - 1].x) * c.clientWidth, (pts[i].y - pts[i - 1].y) * c.clientHeight)
       const { tool: t, color: col, size: sz } = current.current
       live.current.onLog?.('stroke', { tool: t, color: col, size: sz, points: pts.length, ms: Math.round(e.timeStamp - startedAt), len: Math.round(len), n: strokes.current.length + 1 })
+      past.current.push(strokes.current.slice())
       strokes.current.push(current.current)
       commitStroke(current.current)
-      redoStack.current = []
+      future.current = []
       current.current = null
       redraw()
       live.current.onChange?.()
@@ -410,21 +618,27 @@ export default function DrawingCanvas({ tool, color, size, guide = true, onChang
   }, [])
 
   function undo(via: 'button' | 'gesture' = 'button') {
-    if (strokes.current.length) live.current.onLog?.('undo', { via, n: strokes.current.length - 1 })
-    const s = strokes.current.pop()
-    if (s) redoStack.current.push(s)
+    const prev = past.current.pop()
+    if (prev) {
+      live.current.onLog?.('undo', { via, n: prev.length })
+      future.current.push(strokes.current)
+      strokes.current = prev
+    }
+    if (sel.current) select(null)
     rebuild()
     redraw()
     live.current.onChange?.()
   }
 
   function redo(via: 'button' | 'gesture' = 'button') {
-    if (redoStack.current.length) live.current.onLog?.('redo', { via, n: strokes.current.length + 1 })
-    const s = redoStack.current.pop()
-    if (s) {
-      strokes.current.push(s)
-      commitStroke(s)
+    const next = future.current.pop()
+    if (next) {
+      live.current.onLog?.('redo', { via, n: next.length })
+      past.current.push(strokes.current)
+      strokes.current = next
     }
+    if (sel.current) select(null)
+    rebuild()
     redraw()
     live.current.onChange?.()
   }
@@ -434,7 +648,9 @@ export default function DrawingCanvas({ tool, color, size, guide = true, onChang
     redo: () => redo(),
     clear() {
       strokes.current = []
-      redoStack.current = []
+      past.current = []
+      future.current = []
+      select(null)
       view.current = IDENTITY
       apply()
       rebuild()
@@ -442,8 +658,8 @@ export default function DrawingCanvas({ tool, color, size, guide = true, onChang
     },
     isEmpty: () => strokes.current.length === 0,
     strokeCount: () => strokes.current.length,
-    canUndo: () => strokes.current.length > 0,
-    canRedo: () => redoStack.current.length > 0,
+    canUndo: () => past.current.length > 0,
+    canRedo: () => future.current.length > 0,
     resetView: () => {
       view.current = IDENTITY
       apply(true)
@@ -491,6 +707,16 @@ export default function DrawingCanvas({ tool, color, size, guide = true, onChang
             addPointer(e.pointerId, p, e.timeStamp)
           }}
         />
+        {/* lasso selection (Figma drawing_올가미추가_사용시 Rectangle 157 + two corner dots): drag inside = move, drag a dot = resize */}
+        {selBox && (
+          <div
+            className="pointer-events-none absolute border-[1.5px] border-black"
+            style={{ left: `${selBox.x0 * 100}%`, top: `${selBox.y0 * 100}%`, width: `${(selBox.x1 - selBox.x0) * 100}%`, height: `${(selBox.y1 - selBox.y0) * 100}%` }}
+          >
+            <span className="absolute -top-[5px] -right-[5px] size-[8px] rounded-full bg-black" />
+            <span className="absolute -bottom-[5px] -left-[5px] size-[8px] rounded-full bg-black" />
+          </div>
+        )}
       </div>
     </div>
   )

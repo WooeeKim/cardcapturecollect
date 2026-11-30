@@ -63,10 +63,11 @@ export function ColorIcon({ color }: { color: string }) {
 }
 
 // Guide switch: knob sits right when on, slides left when off
-export function ToggleIcon({ on }: { on: boolean }) {
-  // on: dark track, white knob · off: light grey outline
-  const track = on ? { ...S, fill: '#3d3d3d', stroke: '#000' } : { ...S, stroke: '#a8a8a8' }
-  const knob = on ? { ...S, stroke: '#fff' } : { ...S, stroke: '#a8a8a8' }
+export function ToggleIcon({ on, dark = false }: { on: boolean; dark?: boolean }) {
+  // on: dark track, white knob · off: light grey outline (dark: black outline, Figma 따뜻한컬러 drawing_가이드비활성)
+  const offLine = dark ? '#000' : '#a8a8a8'
+  const track = on ? { ...S, fill: '#3d3d3d', stroke: '#000' } : { ...S, stroke: offLine }
+  const knob = on ? { ...S, stroke: '#fff' } : { ...S, stroke: offLine }
   return (
     <svg viewBox="0 0 49 26" className="size-full overflow-visible" aria-hidden>
       <path {...track} style={{ transition: 'fill 0.2s, stroke 0.2s' }} d="M26.1604 23.6008C26.1462 23.6008 26.132 23.6008 24.1505 23.5891C22.169 23.5773 18.2205 23.5539 15.7468 23.4529C13.273 23.3519 12.3935 23.1739 11.6382 22.9612C10.8829 22.7485 10.2784 22.5064 9.10777 21.9632C7.93718 21.4199 6.21885 20.5829 5.11737 19.9796C3.53603 19.1136 2.93716 18.438 2.50867 17.8407C1.95288 17.066 1.64798 16.1478 1.38886 14.5592C0.869975 11.3781 0.998403 9.14498 1.06137 8.84203C1.24963 7.93625 1.94473 7.06894 3.18151 5.84903C4.10736 4.9358 5.81233 3.61004 6.86608 2.79594C8.85212 1.26158 9.82484 1.16642 12.0254 1.04712C13.9053 0.945207 17.3439 0.99054 21.9204 1.3635C26.497 1.73646 32.1096 2.49479 35.3959 2.91985C39.4679 3.44655 40.6413 3.55874 41.4638 3.78514C43.4688 4.33695 44.7259 5.83597 45.7412 7.36856C46.185 8.03838 46.4232 9.23101 46.7705 10.6294C47.0515 11.7611 47.0633 13.1368 46.9905 14.5844C46.9422 15.5434 46.4129 16.3072 45.7144 17.2632C44.8166 18.4918 43.1594 19.6926 41.2365 21.0411C39.2492 22.4348 37.8753 23.0524 37.3482 23.232C36.6384 23.4738 34.9437 23.5822 32.6204 23.7461C31.5509 23.8405 30.7036 23.9577 29.4714 24.0262C28.2392 24.0947 26.6478 24.1111 24.7671 24.0669" />
