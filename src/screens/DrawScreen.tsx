@@ -1,7 +1,10 @@
 import { waiting } from '../components/Loading'
 import { useEffect, useRef, useState } from 'react'
 import { logEvent } from '../lib/events'
-import DrawingCanvas, { type DrawingCanvasHandle, type Tool } from '../components/DrawingCanvas'
+import DrawingCanvas, { type DrawingCanvasHandle, type EraseMode, type Tool } from '../components/DrawingCanvas'
+import lassoIcon from '../assets/proto/v2/lasso.svg'
+import eraseOptBubble from '../assets/proto/v2/erase-opt-bubble.svg'
+import eraseOptPill from '../assets/proto/v2/erase-opt-pill.svg'
 import backIcon from '../assets/proto/v2/back.svg'
 import checkIcon from '../assets/proto/v2/check.svg'
 import lineDraw from '../assets/proto/v2/tab-line-draw.svg'
@@ -40,11 +43,16 @@ const TOOLS = {
   pen: { left: 29, top: 793, w: 30, h: 150.5, up: 36, bubble: 18 },
   highlighter: { left: 79, top: 796, w: 37.15, h: 126.6, up: 39, bubble: 61 },
   eraser: { left: 134, top: 805, w: 40, h: 98, up: 30, bubble: 116 },
+  lasso: { left: 184, top: 815, w: 28, h: 29, up: 10, bubble: 166 },
 } as const
+// labs account (lasso + object eraser, Figma 따뜻한컬러 drawing_올가미추가): four tools in a strip (x 16–192) that
+// slides sideways, its ends fading out; tool x as laid out in the frame before any sliding
+const STRIP = { left: 16, width: 176 }
+const LABS_TOOLS = { pen: 29, highlighter: 75, eraser: 128, lasso: 184 } as const
 // iPad sideways (Figma iPad · drawing 1024:2576 / drawing-memo 1024:2614), frame px (1194×834; toolbar `top`s are
 // still phone px inside <Bottom>, which moves them up 40). The paper is 488×700; on Memo it slides left to x 90
 // and the memo fields sit to its right, with nothing dimmed.
-const WIDE_TOOLS = { pen: { left: 60, bubble: 49 }, highlighter: { left: 120, bubble: 102 }, eraser: { left: 185, bubble: 167 } } as const
+const WIDE_TOOLS = { pen: { left: 60, bubble: 49 }, highlighter: { left: 120, bubble: 102 }, eraser: { left: 185, bubble: 167 }, lasso: { left: 245, bubble: 227 } } as const
 const WIDE_PAPER = { left: 353, top: 104, w: 488, h: 700, memoShift: 90 - 353 }
 const WIDE_BAR = { undo: 920, redo: 960, guide: 1004, color: 1090, fit: 1080 }
 
@@ -190,7 +198,8 @@ function Tour({ step, root, canNext, onPrev, onNext, onSkip }: { step: number; r
   )
 }
 
-export default function DrawScreen({ onExit, onFinish, tutorial = false, by }: { onExit: () => void; onFinish: (draft: Draft) => void; tutorial?: boolean; by?: string }) {
+// labs: lasso + object eraser + dark guide-off toggle, for one account while we try them (App.tsx LABS_EMAIL)
+export default function DrawScreen({ onExit, onFinish, tutorial = false, by, labs = false }: { onExit: () => void; onFinish: (draft: Draft) => void; tutorial?: boolean; by?: string; labs?: boolean }) {
   const wide = useWide()
   const [tip, setTip] = useState(tutorial ? 0 : -1)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -204,15 +213,18 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by }: {
     pen: { color: '#000000', size: 4 },
     highlighter: { color: '#f5b39f', size: 8 },
     eraser: { color: '#000000', size: 14 },
+    lasso: { color: '#000000', size: 4 },
   })
+  const [eraseMode, setEraseMode] = useState<EraseMode>('pixel')
+  const [stripX, setStripX] = useState(0) // how far the labs tool strip has slid
   const { size } = settings[tool]
-  const colorTool: Tool = tool === 'eraser' ? 'pen' : tool
+  const colorTool: Tool = tool === 'eraser' || tool === 'lasso' ? 'pen' : tool
   const color = settings[colorTool].color
   const setSize = (v: number) => setSettings((p) => ({ ...p, [tool]: { ...p[tool], size: v } }))
   // picking a color while erasing switches back to the pencil
   const setColor = (v: string) => {
     setSettings((p) => ({ ...p, [colorTool]: { ...p[colorTool], color: v } }))
-    if (tool === 'eraser') setTool('pen')
+    if (tool === 'eraser' || tool === 'lasso') setTool('pen')
   }
   const [guide, setGuide] = useState(true)
   const [open, setOpen] = useState<'size' | 'color' | null>(null)
@@ -334,6 +346,7 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by }: {
 
   function pickTool(t: Tool) {
     setPicking(false)
+    if (tool === t && t === 'lasso') return
     if (tool === t) {
       if (open !== 'size') log('size_open', { tool: t })
       setOpen(open === 'size' ? null : 'size')
@@ -358,7 +371,7 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by }: {
     setTip(t)
   }
 
-  const g = { ...TOOLS[tool], ...(wide ? WIDE_TOOLS[tool] : {}) }
+  const g = { ...TOOLS[tool], ...(wide ? WIDE_TOOLS[tool] : labs ? { left: LABS_TOOLS[tool] - stripX, bubble: LABS_TOOLS[tool] - 18 - stripX } : {}) }
   const step = STEPS[tip]?.id
   // the fit button only exists while zoomed: no zoom (Next was used) → nothing to reset
   useEffect(() => {
@@ -378,6 +391,7 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by }: {
           tool={tool}
           color={color}
           size={size}
+          eraseMode={labs ? eraseMode : 'pixel'}
           guide={guide && tab === 'draw'}
           picking={picking}
           onPick={(c) => {
@@ -526,22 +540,54 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by }: {
       {tab === 'draw' && (
         <Bottom>
           <div className="pointer-events-none absolute top-[704px] left-0 h-[170px] rounded-t-[20px] bg-gradient-to-b from-[#f0f0f0]/0 to-[#f0f0f0]" style={{ width: wide ? 1194 : 402 }} />
-          {(['pen', 'highlighter', 'eraser'] as const).map((t) => {
-            const s = { ...TOOLS[t], ...(wide ? WIDE_TOOLS[t] : {}) }
+          {(() => {
+            const kinds = labs ? (['pen', 'highlighter', 'eraser', 'lasso'] as const) : (['pen', 'highlighter', 'eraser'] as const)
+            const button = (t: Tool, left: number) => {
+              const s = { ...TOOLS[t], ...(wide ? WIDE_TOOLS[t] : {}) }
+              return (
+                <button
+                  key={t}
+                  aria-label={tr(t === 'pen' ? 'Pencil' : t === 'highlighter' ? 'Highlighter' : t === 'eraser' ? 'Eraser' : 'Lasso')}
+                  aria-pressed={tool === t}
+                  data-tour={t === 'pen' ? 'pen' : undefined}
+                  onClick={() => pickTool(t)}
+                  className="absolute transition-transform duration-300 ease-[var(--ease-spring)]"
+                  style={{ left, top: s.top, width: s.w, height: s.h, transform: `translateY(${tool === t ? -s.up : 0}px)` }}
+                >
+                  {t === 'pen' ? (
+                    <PenV2 color={settings.pen.color} />
+                  ) : t === 'highlighter' ? (
+                    <HighlighterV2 color={settings.highlighter.color} />
+                  ) : t === 'eraser' ? (
+                    <EraserV2 />
+                  ) : (
+                    <img src={lassoIcon} alt="" className="absolute inset-[-3.43%_-3.54%] size-[calc(100%+7%)] max-w-none" />
+                  )}
+                </button>
+              )
+            }
+            if (!labs || wide) return kinds.map((t) => button(t, { ...TOOLS[t], ...(wide ? WIDE_TOOLS[t] : {}) }.left))
+            // labs phone: the four tools in a strip that slides sideways, ends fading (Figma Tool strip / Edge fade)
             return (
-              <button
-                key={t}
-                aria-label={tr(t === 'pen' ? 'Pencil' : t === 'highlighter' ? 'Highlighter' : 'Eraser')}
-                aria-pressed={tool === t}
-                data-tour={t === 'pen' ? 'pen' : undefined}
-                onClick={() => pickTool(t)}
-                className="absolute transition-transform duration-300 ease-[var(--ease-spring)]"
-                style={{ left: s.left, top: s.top, width: s.w, height: s.h, transform: `translateY(${tool === t ? -s.up : 0}px)` }}
+              <div
+                className="absolute top-[704px] h-[170px] overflow-x-auto overflow-y-hidden [scrollbar-width:none]"
+                style={{
+                  left: STRIP.left,
+                  width: STRIP.width,
+                  maskImage: 'linear-gradient(to right, transparent, #000 9.3%, #000 90.7%, transparent)',
+                  WebkitMaskImage: 'linear-gradient(to right, transparent, #000 9.3%, #000 90.7%, transparent)',
+                }}
+                onScroll={(e) => {
+                  setStripX(e.currentTarget.scrollLeft)
+                  if (open === 'size') setOpen(null)
+                }}
               >
-                {t === 'pen' ? <PenV2 color={settings.pen.color} /> : t === 'highlighter' ? <HighlighterV2 color={settings.highlighter.color} /> : <EraserV2 />}
-              </button>
+                <div className="relative h-full" style={{ width: LABS_TOOLS.lasso - STRIP.left + TOOLS.lasso.w + 20, marginTop: -704 }}>
+                  {kinds.map((t) => button(t, LABS_TOOLS[t] - STRIP.left))}
+                </div>
+              </div>
             )
-          })}
+          })()}
           <button aria-label={tr('Undo')} onClick={() => canvas.current?.undo()} className="absolute top-[801px] h-[24.6px] w-[22.7px]" style={{ left: wide ? WIDE_BAR.undo : 201 }}>
             <UndoV2 on={history.undo} />
           </button>
@@ -557,7 +603,7 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by }: {
             aria-pressed={guide} aria-label={tr('Guide')} className="absolute top-[774px] h-[63px] w-[68px]" style={{ left: wide ? WIDE_BAR.guide : 268 }}>
             <span className="absolute inset-x-[-14px] top-0 text-center text-[25px] leading-[normal] tracking-[-0.5px] whitespace-nowrap">{tr('Guide')}</span>
             <span className="absolute top-[39px] left-[11px] h-[23px] w-[46px]">
-              <ToggleIcon on={guide} />
+              <ToggleIcon on={guide} dark={labs} />
             </span>
           </button>
           <button
@@ -575,6 +621,29 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by }: {
           >
             <ColorWheelV2 color={color} />
           </button>
+
+          {/* labs: eraser kind (Figma drawing_지우개옵션추가): Pixel | Object in a bubble, above the thickness bubble */}
+          {labs && open === 'size' && tool === 'eraser' && (
+            <div role="radiogroup" aria-label={tr('Eraser kind')} className="animate-pop-in absolute top-[663px] h-[46.9px] w-[148px]" style={{ left: g.left - 49 }}>
+              <img src={eraseOptBubble} alt="" className="absolute top-[-1px] left-[-1px] h-[48.9px] w-[150px] max-w-none" />
+              {(['pixel', 'object'] as const).map((m) => (
+                <button
+                  key={m}
+                  role="radio"
+                  aria-checked={eraseMode === m}
+                  onClick={() => {
+                    log('erase_mode', { mode: m })
+                    setEraseMode(m)
+                  }}
+                  className="absolute top-[9px] flex h-[27px] items-center justify-center"
+                  style={m === 'pixel' ? { left: 7, width: 63 } : { left: 73, width: 68 }}
+                >
+                  {eraseMode === m && <img src={eraseOptPill} alt="" className="absolute inset-0 size-full" />}
+                  <span className={`relative text-[17px] leading-[1.1] ${eraseMode === m ? 'text-[#f5f4f4]' : 'text-[#171615]'}`}>{m === 'pixel' ? 'Pixel' : 'Object'}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* thickness: 5 steps in a bubble above the picked tool */}
           {open === 'size' && (

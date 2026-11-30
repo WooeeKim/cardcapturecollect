@@ -149,6 +149,8 @@ const DICT: Record<string, string> = {
   Pencil: '연필',
   Highlighter: '형광펜',
   Eraser: '지우개',
+  Lasso: '올가미',
+  'Eraser kind': '지우개 종류',
   Undo: '실행 취소',
   Redo: '다시 실행',
   Guide: '가이드',
