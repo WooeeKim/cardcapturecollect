@@ -1,9 +1,11 @@
 import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
 import { drawEnd, drawMove, drawStart } from '../lib/sound'
 import FigureGuide from './FigureGuide'
-import { toLocal } from '../lib/frame'
+import { framePoint, toLocal } from '../lib/frame'
+import { setGlowSize } from '../lib/touchGlow'
 
-// lasso: draw a loop around lines to pick them, then drag to move / drag a corner dot to resize (labs account only)
+// lasso: draw a loop around lines to pick them, then drag to move / drag a corner dot to resize (lines get thicker
+// with it) / turn two fingers to rotate them (labs account only)
 export type Tool = 'pen' | 'highlighter' | 'eraser' | 'lasso'
 // eraser kinds: pixel = rubs out what it touches (the usual), object = removes every line it touches, whole
 export type EraseMode = 'pixel' | 'object'
@@ -154,9 +156,10 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
   const dirty = useRef(false) // the line layers need repainting at the next frame
   const current = useRef<Stroke | null>(null)
   const pointers = useRef(new Map<number, Point>()) // host px
-  const gesture = useRef({ maxTouches: 0, startedAt: 0, moved: false })
+  const gesture = useRef<{ maxTouches: number; startedAt: number; moved: boolean; turned?: Stroke[] }>({ maxTouches: 0, startedAt: 0, moved: false })
   const view = useRef<View>(IDENTITY)
-  const pinch = useRef<{ dist: number; angle: number; mid: Point; view: View } | null>(null)
+// `sel`: lasso with a selection — two fingers turn the picked lines (from `base`, around box centre `c`) instead of the card
+  const pinch = useRef<{ dist: number; angle: number; mid: Point; view: View; sel?: { base: Stroke[]; c: Point } } | null>(null)
   const res = useRef(1) // backing-store multiplier so zoomed lines stay sharp
   const zoomed = useRef(false)
   // finished strokes, kept painted: fills (+ erasers) and pen lines (+ erasers). A finger move only paints these
@@ -351,7 +354,9 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
     return near(b.x1, b.y0) ? 'tr' : near(b.x0, b.y1) ? 'bl' : null
   }
   const inBox = (f: Point, b: Box) => f.x >= b.x0 && f.x <= b.x1 && f.y >= b.y0 && f.y <= b.y1
-  const moved = (list: Stroke[], idx: Set<number>, fn: (p: Point) => Point) => list.map((s, i) => (idx.has(i) ? { ...s, points: s.points.map(fn) } : s))
+  // the picked lines with their points moved; `k` scales their thickness too (resize keeps the drawing's proportions)
+  const moved = (list: Stroke[], idx: Set<number>, fn: (p: Point) => Point, k = 1) =>
+    list.map((s, i) => (idx.has(i) ? { ...s, size: s.size * k, points: s.points.map(fn) } : s))
   function repaint() {
     dirty.current = true
     redraw()
@@ -404,7 +409,8 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
         return true
       }
     }
-    select(null)
+    // a new loop; the old selection stays until this finger actually draws (a second finger may still come and
+    // turn it), and a tap without drawing just clears it when the finger lifts (endEdit)
     edit.current = { kind: 'lasso', base: [], start: f, loop: [f], changed: false }
     return true
   }
@@ -413,6 +419,10 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
     const s = sel.current
     if (e.kind === 'lasso') {
       e.loop!.push(f)
+      if (s) {
+        const { w, h } = hostSize()
+        if (Math.hypot((f.x - e.start.x) * w, (f.y - e.start.y) * h) * view.current.s > TAP_SLOP) select(null)
+      }
       redraw()
     } else if (e.kind === 'objerase') {
       eraseAlong(e.last!, f)
@@ -429,11 +439,28 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
       const a = e.anchor!
       const d0 = Math.hypot((e.start.x - a.x) * w, (e.start.y - a.y) * h)
       const k = Math.max(0.1, Math.min(10, Math.hypot((f.x - a.x) * w, (f.y - a.y) * h) / (d0 || 1)))
-      strokes.current = moved(e.base, s.idx, (p) => ({ x: a.x + (p.x - a.x) * k, y: a.y + (p.y - a.y) * k }))
+      strokes.current = moved(e.base, s.idx, (p) => ({ x: a.x + (p.x - a.x) * k, y: a.y + (p.y - a.y) * k }), k)
       e.changed = k !== 1
       setSelBox(boxOf(s.idx))
       repaint()
     }
+  }
+  // turn the picked lines by `t` rad around `c`, in screen px so the paper's aspect doesn't skew them
+  function rotatePicked(base: Stroke[], c: Point, t: number) {
+    const s = sel.current
+    if (!s) return
+    const { w, h } = hostSize()
+    const cos = Math.cos(t)
+    const sin = Math.sin(t)
+    strokes.current = moved(base, s.idx, (p) => {
+      const dx = (p.x - c.x) * w
+      const dy = (p.y - c.y) * h
+      return { x: c.x + (dx * cos - dy * sin) / w, y: c.y + (dx * sin + dy * cos) / h }
+    })
+    const box = boxOf(s.idx)
+    if (box) sel.current = { idx: s.idx, box }
+    setSelBox(box)
+    repaint()
   }
   function endEdit() {
     const e = edit.current
@@ -470,6 +497,20 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
     }
     redraw()
   }
+  // eraser: the finger's glow is the eraser's size on screen (paper zoom and app frame scale included)
+  useEffect(() => {
+    if (tool !== 'eraser') return
+    setGlowSize((target) => {
+      const host = hostRef.current
+      if (!host || !(target instanceof Node) || !canvasRef.current?.contains(target)) return null
+      const a = framePoint(0, 0)
+      const b = framePoint(100, 0)
+      const frameK = 100 / (Math.hypot(b.x - a.x, b.y - a.y) || 100)
+      return Math.max(6, ((live.current.size * host.offsetWidth) / 300) * view.current.s * frameK)
+    })
+    return () => setGlowSize(null)
+  }, [tool])
+
   // leaving the lasso: drop the selection
   useEffect(() => {
     if (tool !== 'lasso' && sel.current) select(null)
@@ -499,7 +540,11 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
       cancelEdit()
       current.current = null
       drawEnd()
-      pinch.current = pointers.current.size === 2 ? { ...pinchState(), view: view.current } : null
+      const picked = live.current.tool === 'lasso' ? sel.current : null
+      pinch.current =
+        pointers.current.size === 2
+          ? { ...pinchState(), view: view.current, sel: picked ? { base: strokes.current.slice(), c: { x: (picked.box.x0 + picked.box.x1) / 2, y: (picked.box.y0 + picked.box.y1) / 2 } } : undefined }
+          : null
     }
     redraw()
   }
@@ -523,6 +568,12 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
         if (Math.abs(dist - start.dist) > TAP_SLOP || Math.hypot(mid.x - start.mid.x, mid.y - start.mid.y) > TAP_SLOP || Math.abs(turn) > 0.08) {
           gesture.current.moved = true
         }
+        if (start.sel) {
+          // lasso: only the turn counts (no zoom / move), applied to the picked lines
+          if (Math.abs(turn) > 0.08) gesture.current.moved = true
+          if (gesture.current.moved) rotatePicked(start.sel.base, start.sel.c, turn)
+          return
+        }
         if (gesture.current.moved) moveTo(start.view, (start.view.s * dist) / start.dist, start.view.r + turn, start.mid, mid)
         return
       }
@@ -541,6 +592,8 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
     const onUp = (e: PointerEvent) => {
       if (!pointers.current.has(e.pointerId)) return
       pointers.current.delete(e.pointerId)
+      // the first finger to lift ends the pinch: remember that it turned picked lines for when the last one lifts
+      if (pinch.current?.sel) gesture.current.turned = pinch.current.sel.base
       pinch.current = null
       drawEnd()
       if (e.type === 'pointercancel') {
@@ -549,8 +602,16 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
         redraw()
       }
       if (pointers.current.size > 0) return
-      const { maxTouches, startedAt, moved } = gesture.current
+      const { maxTouches, startedAt, moved, turned } = gesture.current
       if (maxTouches > 1) {
+        if (turned && moved) {
+          // picked lines turned: one undo step, the card wasn't touched
+          past.current.push(turned)
+          future.current = []
+          live.current.onLog?.('lasso_rotate', { n: strokes.current.length })
+          live.current.onChange?.()
+          return
+        }
         if (!moved && e.timeStamp - startedAt < TAP_MS) (maxTouches === 2 ? undo : redo)('gesture')
         else if (moved) live.current.onLog?.('zoom', { scale: +view.current.s.toFixed(2) })
         snap()
@@ -707,7 +768,8 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
             addPointer(e.pointerId, p, e.timeStamp)
           }}
         />
-        {/* lasso selection (Figma drawing_올가미추가_사용시 Rectangle 157 + two corner dots): drag inside = move, drag a dot = resize */}
+        {/* lasso selection (Figma drawing_올가미추가_사용시 Rectangle 157 + two corner dots): drag inside = move, drag a dot = resize,
+            two fingers turning = rotate the picked lines (the card itself stays put) */}
         {selBox && (
           <div
             className="pointer-events-none absolute border-[1.5px] border-black"
