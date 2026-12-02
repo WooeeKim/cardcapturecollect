@@ -544,9 +544,20 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by, lab
           <div className="pointer-events-none absolute top-[704px] left-0 h-[170px] rounded-t-[20px] bg-gradient-to-b from-[#f0f0f0]/0 to-[#f0f0f0]" style={{ width: wide ? 1194 : 402 }} />
           {(() => {
             const kinds = labs ? (['pen', 'highlighter', 'eraser', 'lasso'] as const) : (['pen', 'highlighter', 'eraser'] as const)
-            // `blur`: px of blur for a tool sliding out past a strip end (labs phone)
+            // `blur`: 0–1, how far a tool has slid out past a strip end (labs phone). A sharp copy fades into a copy with a
+            // fixed blur: changing a blur's radius every scroll frame made iOS Safari paint magenta streaks
             const button = (t: Tool, left: number, blur = 0) => {
               const s = { ...TOOLS[t], ...(wide ? WIDE_TOOLS[t] : {}) }
+              const icon =
+                t === 'pen' ? (
+                  <PenV2 color={settings.pen.color} />
+                ) : t === 'highlighter' ? (
+                  <HighlighterV2 color={settings.highlighter.color} />
+                ) : t === 'eraser' ? (
+                  <EraserV2 />
+                ) : (
+                  <img src={lassoIcon} alt="" className="absolute inset-[-3.43%_-3.54%] size-[calc(100%+7%)] max-w-none" />
+                )
               return (
                 <button
                   key={t}
@@ -555,16 +566,15 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by, lab
                   data-tour={t === 'pen' ? 'pen' : undefined}
                   onClick={() => pickTool(t)}
                   className="absolute transition-transform duration-300 ease-[var(--ease-spring)]"
-                  style={{ left, top: s.top, width: s.w, height: s.h, transform: `translateY(${tool === t ? -s.up : 0}px)`, filter: blur > 0.05 ? `blur(${blur.toFixed(2)}px)` : undefined }}
+                  style={{ left, top: s.top, width: s.w, height: s.h, transform: `translateY(${tool === t ? -s.up : 0}px)` }}
                 >
-                  {t === 'pen' ? (
-                    <PenV2 color={settings.pen.color} />
-                  ) : t === 'highlighter' ? (
-                    <HighlighterV2 color={settings.highlighter.color} />
-                  ) : t === 'eraser' ? (
-                    <EraserV2 />
+                  {blur > 0.02 ? (
+                    <>
+                      <span className="absolute inset-0" style={{ opacity: 1 - blur }}>{icon}</span>
+                      <span className="absolute inset-0" style={{ opacity: blur, filter: `blur(${STRIP.blur}px)` }}>{icon}</span>
+                    </>
                   ) : (
-                    <img src={lassoIcon} alt="" className="absolute inset-[-3.43%_-3.54%] size-[calc(100%+7%)] max-w-none" />
+                    icon
                   )}
                 </button>
               )
@@ -587,7 +597,7 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by, lab
               const x0 = LABS_TOOLS[t] - stripX
               const x1 = x0 + TOOLS[t].w
               const past = Math.max(STRIP.left + (fadeL ? STRIP.fade : 0) - x0, x1 - (STRIP.left + STRIP.width - (fadeR ? STRIP.fade : 0)), 0)
-              return Math.min(1, past / TOOLS[t].w) * STRIP.blur
+              return Math.min(1, past / TOOLS[t].w)
             }
             return (
               <>
