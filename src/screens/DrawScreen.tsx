@@ -49,7 +49,7 @@ const TOOLS = {
 // line on IMG_5384 1 is its left edge) that slides sideways; a tool going past an end blurs and fades out there, the
 // pencil at the left the same as the lasso at the right, only while there's more to slide that way; tool x as laid out
 // in the frame before any sliding
-const STRIP = { left: 16, width: 176, fade: 16, blur: 3, endPad: 2 }
+const STRIP = { left: 16, width: 176, fade: 30, blur: 3, endPad: 2 }
 const LABS_TOOLS = { pen: 29, highlighter: 75, eraser: 128, lasso: 184 } as const
 // iPad sideways (Figma iPad · drawing 1024:2576 / drawing-memo 1024:2614), frame px (1194×834; toolbar `top`s are
 // still phone px inside <Bottom>, which moves them up 40). The paper is 488×700; on Memo it slides left to x 90
@@ -544,7 +544,8 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by, lab
           <div className="pointer-events-none absolute top-[704px] left-0 h-[170px] rounded-t-[20px] bg-gradient-to-b from-[#f0f0f0]/0 to-[#f0f0f0]" style={{ width: wide ? 1194 : 402 }} />
           {(() => {
             const kinds = labs ? (['pen', 'highlighter', 'eraser', 'lasso'] as const) : (['pen', 'highlighter', 'eraser'] as const)
-            const button = (t: Tool, left: number) => {
+            // `blur`: px of blur for a tool sliding out past a strip end (labs phone)
+            const button = (t: Tool, left: number, blur = 0) => {
               const s = { ...TOOLS[t], ...(wide ? WIDE_TOOLS[t] : {}) }
               return (
                 <button
@@ -554,7 +555,7 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by, lab
                   data-tour={t === 'pen' ? 'pen' : undefined}
                   onClick={() => pickTool(t)}
                   className="absolute transition-transform duration-300 ease-[var(--ease-spring)]"
-                  style={{ left, top: s.top, width: s.w, height: s.h, transform: `translateY(${tool === t ? -s.up : 0}px)` }}
+                  style={{ left, top: s.top, width: s.w, height: s.h, transform: `translateY(${tool === t ? -s.up : 0}px)`, filter: blur > 0.05 ? `blur(${blur.toFixed(2)}px)` : undefined }}
                 >
                   {t === 'pen' ? (
                     <PenV2 color={settings.pen.color} />
@@ -573,7 +574,21 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by, lab
             const stripContent = LABS_TOOLS.lasso - STRIP.left + TOOLS.lasso.w + STRIP.endPad
             const fadeL = stripX > 1 ? STRIP.fade : 0
             const fadeR = stripX < stripContent - STRIP.width - 1 ? STRIP.fade : 0
-            const stripMask = `linear-gradient(to right, transparent, #000 ${fadeL}px, #000 calc(100% - ${fadeR}px), transparent)`
+            // soft ends: an eased ramp (no visible line where the fade starts), and each tool blurs more the further it
+            // has slid past an end, so it melts away instead of being cut (iOS ignores masks on backdrop blurs)
+            const EASE = [0, 0.12, 0.35, 0.62, 0.85, 1]
+            const ramp = (side: 'l' | 'r', w: number) => {
+              if (!w) return side === 'l' ? '#000 0px' : '#000 100%'
+              const stops = EASE.map((a, i) => `rgba(0,0,0,${a}) ${side === 'l' ? `${(w * i) / 5}px` : `calc(100% - ${(w * i) / 5}px)`}`)
+              return (side === 'l' ? stops : stops.reverse()).join(', ')
+            }
+            const stripMask = `linear-gradient(to right, ${ramp('l', fadeL)}, ${ramp('r', fadeR)})`
+            const blurOf = (t: Tool) => {
+              const x0 = LABS_TOOLS[t] - stripX
+              const x1 = x0 + TOOLS[t].w
+              const past = Math.max(STRIP.left + (fadeL ? STRIP.fade : 0) - x0, x1 - (STRIP.left + STRIP.width - (fadeR ? STRIP.fade : 0)), 0)
+              return Math.min(1, past / TOOLS[t].w) * STRIP.blur
+            }
             return (
               <>
                 <div
@@ -590,35 +605,9 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by, lab
                   }}
                 >
                   <div className="relative h-full" style={{ width: stripContent, marginTop: -704 }}>
-                    {kinds.map((t) => button(t, LABS_TOOLS[t] - STRIP.left))}
+                    {kinds.map((t) => button(t, LABS_TOOLS[t] - STRIP.left, blurOf(t)))}
                   </div>
                 </div>
-                {fadeL > 0 && (
-                  <div
-                    className="pointer-events-none absolute top-[704px] h-[170px]"
-                    style={{
-                      left: STRIP.left,
-                      width: STRIP.fade,
-                      backdropFilter: `blur(${STRIP.blur}px)`,
-                      WebkitBackdropFilter: `blur(${STRIP.blur}px)`,
-                      maskImage: 'linear-gradient(to left, transparent, #000)',
-                      WebkitMaskImage: 'linear-gradient(to left, transparent, #000)',
-                    }}
-                  />
-                )}
-                {fadeR > 0 && (
-                  <div
-                    className="pointer-events-none absolute top-[704px] h-[170px]"
-                    style={{
-                      left: STRIP.left + STRIP.width - STRIP.fade,
-                      width: STRIP.fade,
-                      backdropFilter: `blur(${STRIP.blur}px)`,
-                      WebkitBackdropFilter: `blur(${STRIP.blur}px)`,
-                      maskImage: 'linear-gradient(to right, transparent, #000)',
-                      WebkitMaskImage: 'linear-gradient(to right, transparent, #000)',
-                    }}
-                  />
-                )}
               </>
             )
           })()}
