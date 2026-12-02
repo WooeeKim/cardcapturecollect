@@ -49,7 +49,7 @@ const TOOLS = {
 // line on IMG_5384 1 is its left edge) that slides sideways; a tool going past an end blurs and fades out there, the
 // pencil at the left the same as the lasso at the right, only while there's more to slide that way; tool x as laid out
 // in the frame before any sliding
-const STRIP = { left: 16, width: 176, fade: 30, blur: 3, endPad: 2 }
+const STRIP = { left: 16, width: 176, fade: 14, blur: 2, endPad: 2 }
 const LABS_TOOLS = { pen: 29, highlighter: 75, eraser: 128, lasso: 184 } as const
 // iPad sideways (Figma iPad · drawing 1024:2576 / drawing-memo 1024:2614), frame px (1194×834; toolbar `top`s are
 // still phone px inside <Bottom>, which moves them up 40). The paper is 488×700; on Memo it slides left to x 90
