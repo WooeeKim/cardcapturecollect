@@ -200,7 +200,7 @@ function Tour({ step, root, canNext, onPrev, onNext, onSkip }: { step: number; r
   )
 }
 
-// labs: lasso + object eraser + dark guide-off toggle, for one account while we try them (App.tsx LABS_EMAIL)
+// labs: lasso + object eraser + dark guide-off toggle, for admin accounts while we try them (App.tsx)
 export default function DrawScreen({ onExit, onFinish, tutorial = false, by, labs = false }: { onExit: () => void; onFinish: (draft: Draft) => void; tutorial?: boolean; by?: string; labs?: boolean }) {
   const wide = useWide()
   const [tip, setTip] = useState(tutorial ? 0 : -1)
