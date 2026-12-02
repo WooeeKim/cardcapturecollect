@@ -45,10 +45,11 @@ const TOOLS = {
   eraser: { left: 134, top: 805, w: 40, h: 98, up: 30, bubble: 116 },
   lasso: { left: 184, top: 815, w: 28, h: 29, up: 10, bubble: 166 },
 } as const
-// labs account (lasso + object eraser, Figma 따뜻한컬러 drawing_올가미추가): four tools in a strip (x 0–192) that
-// slides sideways; an end fades only while there's more to slide that way, so the slid-over strip still shows the
-// pencil at its left; tool x as laid out in the frame before any sliding
-const STRIP = { left: 0, width: 192, fade: 12, endPad: 2 }
+// labs account (lasso + object eraser, Figma 따뜻한컬러 drawing_올가미추가): four tools in a strip (x 16–192, the red
+// line on IMG_5384 1 is its left edge) that slides sideways; a tool going past an end blurs and fades out there, the
+// pencil at the left the same as the lasso at the right, only while there's more to slide that way; tool x as laid out
+// in the frame before any sliding
+const STRIP = { left: 16, width: 176, fade: 16, blur: 3, endPad: 2 }
 const LABS_TOOLS = { pen: 29, highlighter: 75, eraser: 128, lasso: 184 } as const
 // iPad sideways (Figma iPad · drawing 1024:2576 / drawing-memo 1024:2614), frame px (1194×834; toolbar `top`s are
 // still phone px inside <Bottom>, which moves them up 40). The paper is 488×700; on Memo it slides left to x 90
@@ -574,23 +575,51 @@ export default function DrawScreen({ onExit, onFinish, tutorial = false, by, lab
             const fadeR = stripX < stripContent - STRIP.width - 1 ? STRIP.fade : 0
             const stripMask = `linear-gradient(to right, transparent, #000 ${fadeL}px, #000 calc(100% - ${fadeR}px), transparent)`
             return (
-              <div
-                className="absolute top-[704px] h-[170px] overflow-x-auto overflow-y-hidden [scrollbar-width:none]"
-                style={{
-                  left: STRIP.left,
-                  width: STRIP.width,
-                  maskImage: stripMask,
-                  WebkitMaskImage: stripMask,
-                }}
-                onScroll={(e) => {
-                  setStripX(e.currentTarget.scrollLeft)
-                  if (open === 'size') setOpen(null)
-                }}
-              >
-                <div className="relative h-full" style={{ width: stripContent, marginTop: -704 }}>
-                  {kinds.map((t) => button(t, LABS_TOOLS[t] - STRIP.left))}
+              <>
+                <div
+                  className="absolute top-[704px] h-[170px] overflow-x-auto overflow-y-hidden [scrollbar-width:none]"
+                  style={{
+                    left: STRIP.left,
+                    width: STRIP.width,
+                    maskImage: stripMask,
+                    WebkitMaskImage: stripMask,
+                  }}
+                  onScroll={(e) => {
+                    setStripX(e.currentTarget.scrollLeft)
+                    if (open === 'size') setOpen(null)
+                  }}
+                >
+                  <div className="relative h-full" style={{ width: stripContent, marginTop: -704 }}>
+                    {kinds.map((t) => button(t, LABS_TOOLS[t] - STRIP.left))}
+                  </div>
                 </div>
-              </div>
+                {fadeL > 0 && (
+                  <div
+                    className="pointer-events-none absolute top-[704px] h-[170px]"
+                    style={{
+                      left: STRIP.left,
+                      width: STRIP.fade,
+                      backdropFilter: `blur(${STRIP.blur}px)`,
+                      WebkitBackdropFilter: `blur(${STRIP.blur}px)`,
+                      maskImage: 'linear-gradient(to left, transparent, #000)',
+                      WebkitMaskImage: 'linear-gradient(to left, transparent, #000)',
+                    }}
+                  />
+                )}
+                {fadeR > 0 && (
+                  <div
+                    className="pointer-events-none absolute top-[704px] h-[170px]"
+                    style={{
+                      left: STRIP.left + STRIP.width - STRIP.fade,
+                      width: STRIP.fade,
+                      backdropFilter: `blur(${STRIP.blur}px)`,
+                      WebkitBackdropFilter: `blur(${STRIP.blur}px)`,
+                      maskImage: 'linear-gradient(to right, transparent, #000)',
+                      WebkitMaskImage: 'linear-gradient(to right, transparent, #000)',
+                    }}
+                  />
+                )}
+              </>
             )
           })()}
           <button aria-label={tr('Undo')} onClick={() => canvas.current?.undo()} className="absolute top-[801px] h-[24.6px] w-[22.7px]" style={{ left: wide ? WIDE_BAR.undo : 201 }}>

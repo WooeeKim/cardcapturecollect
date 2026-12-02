@@ -5,7 +5,7 @@ import { framePoint, toLocal } from '../lib/frame'
 import { setGlowSize } from '../lib/touchGlow'
 
 // lasso: draw a loop around lines to pick them, then drag to move / drag a corner dot to resize (lines get thicker
-// with it) / turn two fingers to rotate them (labs account only)
+// with it) / drag the dot above the box to turn them (labs account only)
 export type Tool = 'pen' | 'highlighter' | 'eraser' | 'lasso'
 // eraser kinds: pixel = rubs out what it touches (the usual), object = removes every line it touches, whole
 export type EraseMode = 'pixel' | 'object'
@@ -17,8 +17,13 @@ type Stroke = { tool: Tool; color: string; size: number; points: Point[] }
 type View = { s: number; r: number; x: number; y: number }
 // a box on the paper, in 0–1 fractions
 type Box = { x0: number; y0: number; x1: number; y1: number }
+// the lasso selection box: centre c (0–1 fractions), half width / height hw, hh and turn a (rad), in paper px so turning
+// doesn't skew it (Figma 따뜻한컬러 drawing_올가미추가_사용시 1431:3309 / 1471:3021)
+type Sel = { c: Point; hw: number; hh: number; a: number }
+// the turn handle: a stem from the middle of the box's top edge, its dot this far above it (Figma Vector 630 + Ellipse 3)
+const TURN_STEM = 20
 // a lasso / object-eraser gesture in progress; `base` = the lines before it (restored if a second finger turns it into a zoom)
-type Edit = { kind: 'lasso' | 'move' | 'scale' | 'objerase'; base: Stroke[]; start: Point; anchor?: Point; loop?: Point[]; last?: Point; changed: boolean }
+type Edit = { kind: 'lasso' | 'move' | 'scale' | 'turn' | 'objerase'; base: Stroke[]; start: Point; anchor?: Point; loop?: Point[]; last?: Point; geo?: Sel; changed: boolean }
 
 export type DrawingCanvasHandle = {
   undo: () => void
@@ -151,15 +156,15 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
   const past = useRef<Stroke[][]>([])
   const future = useRef<Stroke[][]>([])
   const edit = useRef<Edit | null>(null)
-  const sel = useRef<{ idx: Set<number>; box: Box } | null>(null)
-  const [selBox, setSelBox] = useState<Box | null>(null)
+  const sel = useRef<{ idx: Set<number>; geo: Sel } | null>(null)
+  const [selBox, setSelBox] = useState<Sel | null>(null)
   const dirty = useRef(false) // the line layers need repainting at the next frame
   const current = useRef<Stroke | null>(null)
   const pointers = useRef(new Map<number, Point>()) // host px
-  const gesture = useRef<{ maxTouches: number; startedAt: number; moved: boolean; turned?: Stroke[] }>({ maxTouches: 0, startedAt: 0, moved: false })
+  const gesture = useRef<{ maxTouches: number; startedAt: number; moved: boolean }>({ maxTouches: 0, startedAt: 0, moved: false })
   const view = useRef<View>(IDENTITY)
-// `sel`: lasso with a selection — two fingers turn the picked lines (from `base`, around box centre `c`) instead of the card
-  const pinch = useRef<{ dist: number; angle: number; mid: Point; view: View; sel?: { base: Stroke[]; c: Point } } | null>(null)
+  // two fingers always zoom / tilt / move the card, also with a lasso selection (Figma note: the selection turns with its handle)
+  const pinch = useRef<{ dist: number; angle: number; mid: Point; view: View } | null>(null)
   const res = useRef(1) // backing-store multiplier so zoomed lines stay sharp
   const zoomed = useRef(false)
   // finished strokes, kept painted: fills (+ erasers) and pen lines (+ erasers). A finger move only paints these
@@ -342,18 +347,49 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
     }
     return b
   }
-  function select(next: { idx: Set<number>; box: Box } | null) {
-    sel.current = next
-    setSelBox(next ? { ...next.box } : null)
-  }
-  // which corner dot is under the finger (Figma: top right and bottom left), within a finger's reach on screen
-  function handleAt(f: Point, b: Box): 'tr' | 'bl' | null {
+  // axis-aligned box of the picked lines → a selection box (not turned)
+  function geoOf(idx: Set<number>, list = strokes.current): Sel | null {
+    const b = boxOf(idx, list)
+    if (!b) return null
     const { w, h } = hostSize()
-    const reach = 22 / view.current.s
-    const near = (x: number, y: number) => Math.hypot((f.x - x) * w, (f.y - y) * h) < reach
-    return near(b.x1, b.y0) ? 'tr' : near(b.x0, b.y1) ? 'bl' : null
+    return { c: { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 }, hw: ((b.x1 - b.x0) * w) / 2, hh: ((b.y1 - b.y0) * h) / 2, a: 0 }
   }
-  const inBox = (f: Point, b: Box) => f.x >= b.x0 && f.x <= b.x1 && f.y >= b.y0 && f.y <= b.y1
+  function select(next: { idx: Set<number>; geo: Sel } | null) {
+    sel.current = next
+    setSelBox(next ? { ...next.geo } : null)
+  }
+  function setGeo(geo: Sel) {
+    if (!sel.current) return
+    sel.current = { idx: sel.current.idx, geo }
+    setSelBox({ ...geo })
+  }
+  // a paper point (fraction) in the box's own frame (paper px from its centre, turned back) and back
+  function inSel(f: Point, g: Sel) {
+    const { w, h } = hostSize()
+    const dx = (f.x - g.c.x) * w
+    const dy = (f.y - g.c.y) * h
+    const cos = Math.cos(-g.a)
+    const sin = Math.sin(-g.a)
+    return { x: dx * cos - dy * sin, y: dx * sin + dy * cos }
+  }
+  function fromSel(l: Point, g: Sel): Point {
+    const { w, h } = hostSize()
+    const cos = Math.cos(g.a)
+    const sin = Math.sin(g.a)
+    return { x: g.c.x + (l.x * cos - l.y * sin) / w, y: g.c.y + (l.x * sin + l.y * cos) / h }
+  }
+  // which handle is under the finger, within a finger's reach on screen: the turn dot above the top edge's middle,
+  // or a corner dot (top right, bottom left)
+  function handleAt(f: Point, g: Sel): 'turn' | 'tr' | 'bl' | null {
+    const l = inSel(f, g)
+    const reach = 22 / view.current.s
+    const near = (x: number, y: number) => Math.hypot(l.x - x, l.y - y) < reach
+    return near(0, -g.hh - TURN_STEM) ? 'turn' : near(g.hw, -g.hh) ? 'tr' : near(-g.hw, g.hh) ? 'bl' : null
+  }
+  const inBox = (f: Point, g: Sel) => {
+    const l = inSel(f, g)
+    return Math.abs(l.x) <= g.hw && Math.abs(l.y) <= g.hh
+  }
   // the picked lines with their points moved; `k` scales their thickness too (resize keeps the drawing's proportions)
   const moved = (list: Stroke[], idx: Set<number>, fn: (p: Point) => Point, k = 1) =>
     list.map((s, i) => (idx.has(i) ? { ...s, size: s.size * k, points: s.points.map(fn) } : s))
@@ -397,20 +433,25 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
     if (tool !== 'lasso') return false
     const s = sel.current
     if (s) {
-      const corner = handleAt(f, s.box)
-      if (corner) {
-        // resize around the opposite corner
-        const anchor = corner === 'tr' ? { x: s.box.x0, y: s.box.y1 } : { x: s.box.x1, y: s.box.y0 }
-        edit.current = { kind: 'scale', base: strokes.current.slice(), start: f, anchor, changed: false }
+      const g = s.geo
+      const handle = handleAt(f, g)
+      if (handle === 'turn') {
+        edit.current = { kind: 'turn', base: strokes.current.slice(), start: f, geo: { ...g }, changed: false }
         return true
       }
-      if (inBox(f, s.box)) {
-        edit.current = { kind: 'move', base: strokes.current.slice(), start: f, changed: false }
+      if (handle) {
+        // resize around the opposite corner
+        const anchor = fromSel(handle === 'tr' ? { x: -g.hw, y: g.hh } : { x: g.hw, y: -g.hh }, g)
+        edit.current = { kind: 'scale', base: strokes.current.slice(), start: f, anchor, geo: { ...g }, changed: false }
+        return true
+      }
+      if (inBox(f, g)) {
+        edit.current = { kind: 'move', base: strokes.current.slice(), start: f, geo: { ...g }, changed: false }
         return true
       }
     }
-    // a new loop; the old selection stays until this finger actually draws (a second finger may still come and
-    // turn it), and a tap without drawing just clears it when the finger lifts (endEdit)
+    // a new loop; the old selection stays until this finger actually draws, and a tap without drawing just clears
+    // it when the finger lifts (endEdit)
     edit.current = { kind: 'lasso', base: [], start: f, loop: [f], changed: false }
     return true
   }
@@ -432,7 +473,7 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
       const dy = f.y - e.start.y
       strokes.current = moved(e.base, s.idx, (p) => ({ x: p.x + dx, y: p.y + dy }))
       e.changed = dx !== 0 || dy !== 0
-      setSelBox(boxOf(s.idx))
+      setGeo({ ...e.geo!, c: { x: e.geo!.c.x + dx, y: e.geo!.c.y + dy } })
       repaint()
     } else if (s && e.kind === 'scale') {
       const { w, h } = hostSize()
@@ -441,8 +482,18 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
       const k = Math.max(0.1, Math.min(10, Math.hypot((f.x - a.x) * w, (f.y - a.y) * h) / (d0 || 1)))
       strokes.current = moved(e.base, s.idx, (p) => ({ x: a.x + (p.x - a.x) * k, y: a.y + (p.y - a.y) * k }), k)
       e.changed = k !== 1
-      setSelBox(boxOf(s.idx))
+      const g = e.geo!
+      setGeo({ c: { x: a.x + (g.c.x - a.x) * k, y: a.y + (g.c.y - a.y) * k }, hw: g.hw * k, hh: g.hh * k, a: g.a })
       repaint()
+    } else if (s && e.kind === 'turn') {
+      // the turn handle: the picked lines and the box turn around the box's centre, following the finger
+      const { w, h } = hostSize()
+      const g = e.geo!
+      const at = (p: Point) => Math.atan2((p.y - g.c.y) * h, (p.x - g.c.x) * w)
+      const t = at(f) - at(e.start)
+      rotatePicked(e.base, g.c, t)
+      e.changed = t !== 0
+      setGeo({ ...g, a: g.a + t })
     }
   }
   // turn the picked lines by `t` rad around `c`, in screen px so the paper's aspect doesn't skew them
@@ -457,9 +508,6 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
       const dy = (p.y - c.y) * h
       return { x: c.x + (dx * cos - dy * sin) / w, y: c.y + (dx * sin + dy * cos) / h }
     })
-    const box = boxOf(s.idx)
-    if (box) sel.current = { idx: s.idx, box }
-    setSelBox(box)
     repaint()
   }
   function endEdit() {
@@ -470,8 +518,8 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
       const loop = e.loop!
       const idx = new Set<number>()
       if (loop.length > 2) strokes.current.forEach((s, i) => s.tool !== 'eraser' && s.points.some((p) => inLoop(p, loop)) && idx.add(i))
-      const box = idx.size ? boxOf(idx) : null
-      select(box ? { idx, box } : null)
+      const geo = idx.size ? geoOf(idx) : null
+      select(geo ? { idx, geo } : null)
       if (idx.size) live.current.onLog?.('lasso', { lines: idx.size })
       redraw()
       return
@@ -480,8 +528,7 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
     if (!e.changed) return
     past.current.push(e.base)
     future.current = []
-    if (sel.current) sel.current = { idx: sel.current.idx, box: boxOf(sel.current.idx) ?? sel.current.box }
-    live.current.onLog?.(e.kind === 'objerase' ? 'object_erase' : e.kind === 'move' ? 'lasso_move' : 'lasso_scale', { n: strokes.current.length })
+    live.current.onLog?.(e.kind === 'objerase' ? 'object_erase' : e.kind === 'move' ? 'lasso_move' : e.kind === 'turn' ? 'lasso_rotate' : 'lasso_scale', { n: strokes.current.length })
     live.current.onChange?.()
   }
   // a second finger joined: whatever the lasso / eraser did in this gesture is put back
@@ -492,7 +539,7 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
     if (e.kind === 'objerase') drawEnd()
     if (e.kind !== 'lasso' && e.changed) {
       strokes.current = e.base
-      if (sel.current) setSelBox(boxOf(sel.current.idx))
+      if (e.geo) setGeo(e.geo)
       repaint()
     }
     redraw()
@@ -540,11 +587,7 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
       cancelEdit()
       current.current = null
       drawEnd()
-      const picked = live.current.tool === 'lasso' ? sel.current : null
-      pinch.current =
-        pointers.current.size === 2
-          ? { ...pinchState(), view: view.current, sel: picked ? { base: strokes.current.slice(), c: { x: (picked.box.x0 + picked.box.x1) / 2, y: (picked.box.y0 + picked.box.y1) / 2 } } : undefined }
-          : null
+      pinch.current = pointers.current.size === 2 ? { ...pinchState(), view: view.current } : null
     }
     redraw()
   }
@@ -568,12 +611,6 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
         if (Math.abs(dist - start.dist) > TAP_SLOP || Math.hypot(mid.x - start.mid.x, mid.y - start.mid.y) > TAP_SLOP || Math.abs(turn) > 0.08) {
           gesture.current.moved = true
         }
-        if (start.sel) {
-          // lasso: only the turn counts (no zoom / move), applied to the picked lines
-          if (Math.abs(turn) > 0.08) gesture.current.moved = true
-          if (gesture.current.moved) rotatePicked(start.sel.base, start.sel.c, turn)
-          return
-        }
         if (gesture.current.moved) moveTo(start.view, (start.view.s * dist) / start.dist, start.view.r + turn, start.mid, mid)
         return
       }
@@ -592,8 +629,6 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
     const onUp = (e: PointerEvent) => {
       if (!pointers.current.has(e.pointerId)) return
       pointers.current.delete(e.pointerId)
-      // the first finger to lift ends the pinch: remember that it turned picked lines for when the last one lifts
-      if (pinch.current?.sel) gesture.current.turned = pinch.current.sel.base
       pinch.current = null
       drawEnd()
       if (e.type === 'pointercancel') {
@@ -602,16 +637,8 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
         redraw()
       }
       if (pointers.current.size > 0) return
-      const { maxTouches, startedAt, moved, turned } = gesture.current
+      const { maxTouches, startedAt, moved } = gesture.current
       if (maxTouches > 1) {
-        if (turned && moved) {
-          // picked lines turned: one undo step, the card wasn't touched
-          past.current.push(turned)
-          future.current = []
-          live.current.onLog?.('lasso_rotate', { n: strokes.current.length })
-          live.current.onChange?.()
-          return
-        }
         if (!moved && e.timeStamp - startedAt < TAP_MS) (maxTouches === 2 ? undo : redo)('gesture')
         else if (moved) live.current.onLog?.('zoom', { scale: +view.current.s.toFixed(2) })
         snap()
@@ -768,15 +795,24 @@ export default function DrawingCanvas({ tool, color, size, eraseMode = 'pixel', 
             addPointer(e.pointerId, p, e.timeStamp)
           }}
         />
-        {/* lasso selection (Figma drawing_올가미추가_사용시 Rectangle 157 + two corner dots): drag inside = move, drag a dot = resize,
-            two fingers turning = rotate the picked lines (the card itself stays put) */}
+        {/* lasso selection (Figma 따뜻한컬러 drawing_올가미추가_사용시 1431:3309 / 1471:3021): the box turns with the lines.
+            Drag inside = move, a corner dot (top right / bottom left) = resize, the dot on the stem above the top edge = turn.
+            Two fingers stay the card's zoom. */}
         {selBox && (
           <div
             className="pointer-events-none absolute border-[1.5px] border-black"
-            style={{ left: `${selBox.x0 * 100}%`, top: `${selBox.y0 * 100}%`, width: `${(selBox.x1 - selBox.x0) * 100}%`, height: `${(selBox.y1 - selBox.y0) * 100}%` }}
+            style={{
+              left: `calc(${selBox.c.x * 100}% - ${selBox.hw}px)`,
+              top: `calc(${selBox.c.y * 100}% - ${selBox.hh}px)`,
+              width: selBox.hw * 2,
+              height: selBox.hh * 2,
+              transform: `rotate(${selBox.a}rad)`,
+            }}
           >
             <span className="absolute -top-[5px] -right-[5px] size-[8px] rounded-full bg-black" />
             <span className="absolute -bottom-[5px] -left-[5px] size-[8px] rounded-full bg-black" />
+            <span className="absolute left-1/2 w-0 -translate-x-1/2 border-l-[1.5px] border-black" style={{ top: -TURN_STEM, height: TURN_STEM }} />
+            <span className="absolute left-1/2 size-[8px] -translate-x-1/2 rounded-full bg-black" style={{ top: -TURN_STEM - 4 }} />
           </div>
         )}
       </div>
