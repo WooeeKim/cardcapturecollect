@@ -7,7 +7,7 @@ import { tr } from '../lib/i18n'
 import { useWide } from '../lib/wide'
 import { Pill } from './GilbtiScreen'
 
-// Onboarding (App.tsx): log in / sign up → nickname → 길BTI → draw yourself (DrawScreen tutorial) → pick a town.
+// Onboarding (App.tsx): log in / sign up → nickname → draw yourself (DrawScreen tutorial) → pick a town.
 
 // 1. First screen: new people sign up, people who already have an account log in.
 // iPad sideways (Figma iPad · welcome 1024:2499): app intro on the left, the form on the right.
