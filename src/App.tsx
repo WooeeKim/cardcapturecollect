@@ -5,7 +5,7 @@ import { LoginSheet } from './components/LoginSheet'
 import NotifyPrompt from './components/NotifyPrompt'
 import { syncPush } from './lib/push'
 import { PhoneChrome, Popup, WideCol } from './components/ui'
-import { answeredByAccount, claim, resendUnsent } from './lib/gilbti'
+import { claim, resendUnsent } from './lib/gilbti'
 import InterviewOverlay from './components/InterviewOverlay'
 import FinalInterviewOverlay from './components/FinalInterviewOverlay'
 import { FINAL_DAY, finalAnswered, finalOpen, resendFinal, submitFinal } from './lib/finalInterview'
@@ -87,7 +87,7 @@ export default function App({ onReady }: { onReady?: () => void }) {
   const [error, setError] = useState('')
   const [route, setRoute] = useState<Route>(() => startRoute(load(GUEST_KEY)))
   const [loginPrompt, setLoginPrompt] = useState(false)
-  // Onboarding: log in / sign up → nickname → 길BTI → draw yourself (route draw + tutorial) → pick a town.
+  // Onboarding: log in / sign up → nickname → draw yourself (route draw + tutorial) → pick a town.
   // `gate` = the step still missing; null = in the app. `retake` = 길BTI opened again from My Page.
   const [gate, setGate] = useState<'login' | 'nickname' | 'gilbti' | null>(null)
   const [retake, setRetake] = useState(false)
@@ -172,17 +172,12 @@ export default function App({ onReady }: { onReady?: () => void }) {
   }, [])
 
   // next missing onboarding step for this account; all done and no card yet → draw yourself
-  // 길BTI is asked once per account: the answer is a flag in the account's saved state (user_states), so every
-  // device the account logs in on sees it. `answered` = just finished on this screen. Accounts from before the
-  // flag fall back to the answers table, and a yes there sets the flag for next time.
-  const advance = useCallback(async (s: State, answered = false) => {
+  // 길BTI is no longer part of onboarding (every account): after the nickname comes drawing. It can still be taken
+  // from My Page; a finished one still sets `gilbtiDone`. `answered` = just finished on that screen (kept for it).
+  const advance = useCallback(async (s: State, _answered = false) => {
     const u = userRef.current
     if (!u) return setGate('login')
     if (!s.nickname) return setGate('nickname')
-    if (!s.gilbtiDone) {
-      if (!answered && !(await answeredByAccount(u))) return setGate('gilbti')
-      commit((x) => ({ ...x, gilbtiDone: true }))
-    }
     setGate(null)
     if (!Object.keys(s.cards).length && !s.pending) setRoute({ name: 'draw', tutorial: true })
   }, [])
@@ -617,7 +612,7 @@ export default function App({ onReady }: { onReady?: () => void }) {
             initial=""
             onDone={(nickname) => {
               commit((s) => ({ ...s, nickname }))
-              waiting(advance({ ...state, nickname })) // asks the server whether 길BTI is done
+              waiting(advance({ ...state, nickname }))
             }}
           />
         ) : gate === 'gilbti' || retake ? (
